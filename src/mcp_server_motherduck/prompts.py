@@ -205,6 +205,8 @@ The history covers 10 projects (see Mdr_code_name_ref).
 SCHEMA: raci_matrix
 --------------------------------------------------
 
+Historical RACI catalog (RACI Rev01b) with legacy discipline codes (CIV, ELE, ...) and pre Rev.09 document type letters (C, W, Y still present). Used by reconciliation of past MDRs and by timeline reconciliation. Its data is not updated to Rev.09. For the Rev.09 discipline/type letter of a document and for anything about NEW MDR generation, use schema mdr_coding_rev09 (same TitleKey).
+
 Documents
 
 Primary key:
@@ -272,9 +274,9 @@ ExternalDocumentPredecessors
 
 DocumentDurations
 
-Client-agreed conservative duration and man-hours per RACI document.
+Client-agreed conservative duration, man-hours and temporal priority per RACI document.
 
-Columns: TitleKey, Days, ManHours, GroupCategory, LoadedAt
+Columns: TitleKey, Days, ManHours, GroupCategory, LoadedAt, Priority (1-8, 1 = earliest wave)
 
 Join: DocumentDurations.TitleKey = Documents.TitleKey (one row per RACI document).
 
@@ -635,28 +637,44 @@ Use links (not candidates) for any business question about which task correspond
 SCHEMA: mdr_coding_rev09
 ==================================================
 
-New document coding rules PRO-DC-001 Rev.09, restricted to the gas compression station scope agreed with Renco. Used only by the new MDR generator. It does NOT replace raci_matrix, which stays untouched.
+Document coding PRO-DC-001 Rev.09 applied to the RACI Rev01E supplied by Renco (Dec 2026). This is the catalog read by the MDR generator. It does NOT replace raci_matrix: raci_matrix data stays as it was (historical RACI Rev01b, used for reconciliation of past MDRs).
 
-Tables:
+Document code format: XXXXX-O-DT-F-AAA-NNNN
+XXXXX project code (5 characters; numeric job codes get leading zeros, e.g. 7350 -> 07350), O originator, D discipline letter, T document type letter, F project phase, AAA area/building, NNNN progressive (restarts from 0001 for every discipline+type pair).
+Current defaults in generated MDRs: originator R, phase 0, area 000. Example: 08189-R-EK-0-000-0015.
 
-Disciplines  
-Group 3a, discipline letters. Columns: Code, ShortCode, WBS, Name. 8 letters: C, E, H, I, K, L, M, P.  
-K (Cathodic Protection, carved out of ELE) has NULL Code and WBS. The WBS of rescoped disciplines (E, H, L, M, P) is pending confirmation by Renco.
+Tables and views:
 
-DocumentTypes  
-Group 3b, document type letters (21). Columns: ShortCode, Name, Description.  
-Former types C, W, Y are merged into A, K, Z. Type H (Project Schedule) is pending confirmation. Rev.09 types Q and R are excluded (no RACI ancestor).
+v_DocumentsEnriched
+View used by the MDR generator. Same columns as raci_matrix.v_DocumentsEnriched (TitleKey, Title, DisciplineName, ChapterName, TypeName, CategoryDescription, DisciplineWbs, CategoryWorkflow, DisciplineCode, ChapterCode, TypeCode, CategoryCode, Scalable) plus RaciOwnerDisciplineCode (legacy owner code, e.g. ELE).
+Here DisciplineCode and TypeCode are Rev.09 LETTERS (e.g. K, T), and DisciplineName / DisciplineWbs / TypeName come from the Rev.09 catalog. Title, chapter, category and Scalable come from raci_matrix.
+Use this view for any question about the Rev.09 discipline or type of a document, or about which documents the generator can propose.
 
-Originators  
+DocumentCodes
+One row per RACI document: TitleKey, DisciplineShortCode, TypeShortCode, SourceFile, SourceRow, LoadedAt. Loaded from the Renco Excel RACI Rev01E (sheet DETPRO). Join: DocumentCodes.TitleKey = raci_matrix.Documents.TitleKey.
+
+Disciplines
+Group 3a, discipline letters. Columns: Code, ShortCode, WBS, Name. ShortCode (the letter) is the identifier.
+12 letters: C, E, H, I, K, L, M, P have documents; A (Architectural / Interior Design), B (BIM / Model Coordination), F (Fire Safety), W (Pipeline / Sealine / Subsea) were added on Renco's request as future provision and have no documents yet.
+K (Cathodic Protection, carved out of ELE) has WBS E01005, like Electrical. Code is reference only: the legacy raci_matrix code the letter derives from (K -> ELE; NULL for A, B, F, W).
+
+DocumentTypes
+Group 3b, document type letters (23). Columns: ShortCode, Name, Description.
+Former types C, W, Y are merged into A, K, Z; P now means Plan / Procedure (procedures moved out of S); H (Project Schedule), Q (Query / Request) and R (Report) are in the catalog.
+Letters used by documents today: A, D, F, G, J, K, L, M, P, S, T, U, V, X, Z.
+
+Originators
 Group 2. OriginatorCode: R (Renco), F (Supplier), S (Subcontractor). Default: R.
 
-ProjectPhases  
+ProjectPhases
 Group 4. Columns: PhaseCode, Name, NameDlgs50_2016, NameOtherProjects, Description. Codes 0 to 4. Default: 0 (Not applicable).
 
 Rules:
 
-Items marked "pending" are not confirmed: say so when you use them.  
-Discipline letters in Rev.09 differ from the 4-letter codes of raci_matrix (e.g. PVV -> L, MAC -> M, PRC -> P, ELE -> E, CIV -> C, HVAC -> H, ICT -> I): when mapping, use ShortCode, which is shared.
+A discipline or type letter enters MDR generation only if at least one document in DocumentCodes uses it. Catalog letters without documents (e.g. F Fire Safety, type Q) are listed for reference but never proposed by the generator.
+To count documents by Rev.09 discipline or type, group mdr_coding_rev09.v_DocumentsEnriched by DisciplineCode / TypeCode, not raci_matrix.Documents.
+Mapping legacy -> Rev.09 disciplines: CIV -> C, ELE -> E (Cathodic Protection documents -> K), HVAC -> H, ICT -> I, MAC -> M, PRC -> P, PVV -> L. For a specific document always read the letter from DocumentCodes / v_DocumentsEnriched instead of mapping.
+Open points with Renco (say so if asked): MECHANICAL MANUAL/MANUFACTURER DATA REPORT FOR HEAT EXCHANGER loaded as M although the Excel says L; the two SACRIFICAL ANODE documents are still E; the Excel lists DATA SHEET FOR MV INDUCTION MOTORS twice (loaded once).
 
 ==================================================
 MDR GENERATOR
