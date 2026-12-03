@@ -132,6 +132,9 @@ class GcsBackend:
     def read_head(self, key: str, length: int = 5) -> bytes:
         return self.bucket.blob(key).download_as_bytes(start=0, end=length - 1)
 
+    def read_bytes(self, key: str) -> bytes:
+        return self.bucket.blob(key).download_as_bytes()
+
     def delete_prefix(self, prefix: str) -> None:
         if not prefix.endswith("/") or prefix.count("/") < 2:
             raise ValueError(f"Prefisso non valido: {prefix}")
@@ -246,6 +249,9 @@ class LocalBackend:
     def read_head(self, key: str, length: int = 5) -> bytes:
         with self._p(key).open("rb") as f:
             return f.read(length)
+
+    def read_bytes(self, key: str) -> bytes:
+        return self._p(key).read_bytes()
 
     def delete_prefix(self, prefix: str) -> None:
         if not prefix.endswith("/") or prefix.count("/") < 2:
@@ -399,6 +405,139 @@ def _public_digest(d: Any) -> Optional[Dict]:
     return out if discs else None
 
 
+# --------------------------------------------------------------------------
+# Contenuto dell'MDR generato (per l'assistente in chat)
+# --------------------------------------------------------------------------
+MDR_FIRST_ROW = 14  # come il generatore (13_excel_output.DATA_START_ROW)
+MDR_COLUMNS = {  # colonna Excel -> campo restituito
+    "A": "item", "B": "titolo", "G": "codice", "H": "originator", "I": "disciplina", "J": "tipo", "K": "progressivo",
+    "O": "categoria", "U": "wbs", "X": "ore_uomo", "AA": "workflow", "AC": "prima_emissione",
+}
+MDR_ROWS_MAX = 200  # righe restituite al massimo in una chiamata
+_CELL_REF_RE = re.compile(r"^([A-Z]+)(\d+)$")
+_XLSX_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+
+
+def _xlsx_cell_value(cell, shared: List[str]) -> Any:
+    kind = cell.get("t", "n")
+    if kind == "inlineStr":
+        return "".join(t.text or "" for t in cell.iter(_XLSX_NS + "t"))
+    v = cell.find(_XLSX_NS + "v")
+    text = v.text if v is not None else None
+    if text is None:
+        return None
+    if kind == "s":
+        try:
+            return shared[int(text)]
+        except (ValueError, IndexError):
+            return None
+    if kind in ("str", "e"):
+        return text
+    if kind == "b":
+        return text == "1"
+    try:
+        num = float(text)
+    except ValueError:
+        return text
+    return int(num) if num.is_integer() else num
+
+
+def _eval_concat_formula(formula: str, row: Dict[str, Any], row_n: int) -> str:
+    """Valuta la formula del codice (es. "07910-"&H14&"-"&I14&J14&"-0-000-"&K14) con i valori della riga."""
+    out = []
+    for part in formula.split("&"):
+        part = part.strip()
+        if len(part) >= 2 and part[0] == part[-1] == '"':
+            out.append(part[1:-1].replace('""', '"'))
+            continue
+        m = _CELL_REF_RE.match(part)
+        if not m or int(m.group(2)) != row_n:
+            return ""
+        out.append(str(row.get(m.group(1)) if row.get(m.group(1)) is not None else ""))
+    return "".join(out)
+
+
+def _excel_serial_date(value: Any) -> str:
+    if isinstance(value, (int, float)) and value > 0:
+        return (dt.date(1899, 12, 30) + dt.timedelta(days=int(value))).isoformat()
+    text = str(value or "")
+    return text[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", text) else ""
+
+
+def read_mdr_rows(xlsx: bytes) -> List[Dict[str, Any]]:
+    """Righe dati del foglio MDR (dalla riga 14), senza dipendenze esterne: l'Excel è letto come XML."""
+    import io
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    with zipfile.ZipFile(io.BytesIO(xlsx)) as z:
+        names = set(z.namelist())
+        shared: List[str] = []
+        if "xl/sharedStrings.xml" in names:
+            root = ET.fromstring(z.read("xl/sharedStrings.xml"))
+            shared = ["".join(t.text or "" for t in si.iter(_XLSX_NS + "t")) for si in root.iter(_XLSX_NS + "si")]
+        sheet = "xl/worksheets/sheet1.xml"
+        root = ET.fromstring(z.read(sheet))
+    rows: List[Dict[str, Any]] = []
+    for r in root.iter(_XLSX_NS + "row"):
+        row_n = int(r.get("r") or 0)
+        if row_n < MDR_FIRST_ROW:
+            continue
+        values: Dict[str, Any] = {}
+        formulas: Dict[str, str] = {}
+        for c in r.iter(_XLSX_NS + "c"):
+            m = _CELL_REF_RE.match(c.get("r") or "")
+            if not m or m.group(1) not in MDR_COLUMNS:
+                continue
+            col = m.group(1)
+            f = c.find(_XLSX_NS + "f")
+            if f is not None and f.text:
+                formulas[col] = f.text
+            values[col] = _xlsx_cell_value(c, shared)
+        if values.get("A") is None and not values.get("B"):
+            break  # fine dei dati
+        for col, formula in formulas.items():
+            if not values.get(col):
+                values[col] = _eval_concat_formula(formula, values, row_n)
+        item: Dict[str, Any] = {}
+        for col, field in MDR_COLUMNS.items():
+            v = values.get(col)
+            if field == "prima_emissione":
+                v = _excel_serial_date(v)
+            elif field == "ore_uomo":
+                v = v if isinstance(v, (int, float)) else None
+            elif v is not None:
+                v = str(v)
+            if v not in (None, ""):
+                item[field] = v
+        rows.append(item)
+    return rows
+
+
+def _weekly_peaks(digest: Dict, names: Dict[str, str], top: int = 5) -> Tuple[List[Dict], int]:
+    wk = digest.get("weekly") or {}
+    series = wk.get("series") or []
+    start = _parse_iso(wk.get("start"))
+    if not series or not start:
+        return [], 0
+    n = max(len(s.get("hours") or []) for s in series)
+    totals = [0] * n
+    for s in series:
+        for i, h in enumerate(s.get("hours") or []):
+            totals[i] += h
+    order = sorted(range(n), key=lambda i: -totals[i])[:top]
+    peaks = []
+    for i in sorted(order):
+        parts = sorted(((s["code"], s["hours"][i]) for s in series if i < len(s.get("hours") or []) and s["hours"][i]),
+                       key=lambda kv: -kv[1])
+        peaks.append({
+            "settimana_dal": (start + dt.timedelta(days=7 * i)).date().isoformat(),
+            "ore_uomo": totals[i],
+            "per_disciplina": [{"disciplina": c, "nome": names.get(c, ""), "ore_uomo": h} for c, h in parts],
+        })
+    return peaks, n
+
+
 def _public_summary(summary: Any) -> Optional[Dict]:
     """Del riepilogo del motore si mostrano solo alcuni dati, in italiano (niente costi)."""
     if not isinstance(summary, dict):
@@ -452,6 +591,7 @@ class GeneratorService:
         self.b = backend
         self._final: Dict[str, Dict] = {}
         self._final_at: Dict[str, float] = {}  # quando è stato messo in memoria (per i completati senza riepilogo)
+        self._rows_cache: Dict[str, List[Dict]] = {}  # righe degli Excel MDR già letti (per job_id)
         self.max_parallel = int(_env_num("MDR_MAX_PARALLEL", 0))
         self.stale_hours = _env_num("MDR_STALE_HOURS", 4)
         self.max_file_mb = int(_env_num("MDR_MAX_FILE_MB", 32))
@@ -766,6 +906,98 @@ class GeneratorService:
                     break
         return {"esistenti": out[:3]}
 
+    # -- contenuto dell'MDR generato (assistente in chat) ------------------------------
+    def _latest_succeeded(self, project_code: str) -> Dict:
+        code = (project_code or "").strip().lower()
+        if not code:
+            raise ValueError("Indica il codice progetto o l'id della generazione.")
+        ids = [i for i in self.b.list_job_ids() if "-".join(i.split("-")[2:-1]).lower() == code]
+        for start in range(0, min(len(ids), 80), 8):
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for run in pool.map(self._load, ids[start:start + 8]):
+                    if run and run.get("state") == "succeeded" and (run.get("outputs") or {}).get("mdr"):
+                        return run
+        raise ValueError(f"Nessuna generazione completata per il progetto {project_code}.")
+
+    def _mdr_rows(self, run: Dict) -> List[Dict]:
+        job_id = run["job_id"]
+        cached = self._rows_cache.get(job_id)
+        if cached is None:
+            key = (run.get("outputs") or {}).get("mdr")
+            if not key or not self.b.exists(key):
+                raise ValueError("L'Excel MDR di questa generazione non è disponibile.")
+            cached = read_mdr_rows(self.b.read_bytes(key))
+            if len(self._rows_cache) >= 8:  # gli MDR completati non cambiano: ne bastano pochi in memoria
+                self._rows_cache.pop(next(iter(self._rows_cache)))
+            self._rows_cache[job_id] = cached
+        return cached
+
+    def content(self, progetto: str = "", job_id: str = "", disciplina: str = "", tipo: str = "", testo: str = "",
+                dal: str = "", al: str = "", massimo: int = 50, salta: int = 0) -> Dict:
+        """Riepilogo e righe di un MDR generato, con filtri. Senza job_id si usa l'ultima generazione completata."""
+        run = self.get(job_id) if job_id else self._latest_succeeded(progetto)
+        if run.get("state") != "succeeded":
+            raise ValueError(f"La generazione {run['job_id']} non è completata ({STATE_LABELS.get(run.get('state'), run.get('state'))}).")
+        digest = run.get("digest") if isinstance(run.get("digest"), dict) else {}
+        names = {str(d.get("code")): str(d.get("name") or "") for d in digest.get("disciplines") or [] if isinstance(d, dict)}
+        rows = self._mdr_rows(run)
+        for d in (dal, al):
+            if d:
+                try:
+                    dt.date.fromisoformat(d)
+                except ValueError:
+                    raise ValueError("Date non valide: usa il formato AAAA-MM-GG.")
+        disc = (disciplina or "").strip().lower()
+        typ = (tipo or "").strip().upper()
+        words = (testo or "").strip().lower()
+
+        # Lettera (o codice) della disciplina: uguaglianza esatta; parte del nome solo da 3 caratteri in su
+        # (una "k" cercata nei nomi troverebbe anche "Packages").
+        by_name = len(disc) >= 3 and disc not in {c.lower() for c in names}
+
+        def keep(r: Dict) -> bool:
+            code = str(r.get("disciplina", ""))
+            if disc and not (disc == code.lower() or (by_name and disc in names.get(code, "").lower())):
+                return False
+            if typ and typ != r.get("tipo"):
+                return False
+            if words and words not in str(r.get("titolo", "")).lower() and words not in str(r.get("codice", "")).lower():
+                return False
+            day = r.get("prima_emissione", "")
+            if (dal and (not day or day < dal)) or (al and (not day or day > al)):
+                return False
+            return True
+
+        chosen = [r for r in rows if keep(r)]
+        limit = max(1, min(int(massimo or 50), MDR_ROWS_MAX))
+        skip = max(0, int(salta or 0))
+        view = self.view(run)
+        peaks, weeks = _weekly_peaks(digest, names)
+        out: Dict[str, Any] = {
+            "generazione": {k: view.get(k) for k in ("job_id", "project_code", "name", "created_label", "finished_label",
+                                                     "start_label", "sow_files")},
+            "riepilogo": {
+                "righe_mdr": len(rows),
+                "documenti": (run.get("summary") or {}).get("documents"),
+                "ore_uomo_totali": digest.get("hours"),
+                "prima_data": digest.get("first"), "ultima_data": digest.get("last"),
+                "settimane": weeks,
+                "per_disciplina": [{"disciplina": d.get("code"), "nome": d.get("name"), "righe": d.get("rows"),
+                                    "ore_uomo": d.get("hours")} for d in digest.get("disciplines") or [] if isinstance(d, dict)],
+                "settimane_di_picco": peaks,
+            },
+            "filtro": {k: v for k, v in {"disciplina": disciplina, "tipo": tipo, "testo": testo, "dal": dal, "al": al}.items() if v},
+            "righe_filtrate": len(chosen),
+            "ore_uomo_filtrate": sum(r.get("ore_uomo") or 0 for r in chosen),
+            "righe": chosen[skip:skip + limit],
+            "da_riga": skip,
+            "altre_righe": max(0, len(chosen) - skip - limit),
+        }
+        for r in out["righe"]:
+            if r.get("disciplina") in names:
+                r.setdefault("disciplina_nome", names[r["disciplina"]])
+        return out
+
     def cancel(self, job_id: str, user: str = "") -> Dict:
         run = self.get(job_id)
         if run.get("state") not in ACTIVE_STATES:
@@ -924,6 +1156,29 @@ def register_mdr_generator(mcp: FastMCP, backend=None) -> None:
     async def elenco_generazioni_mdr(progetto: str = "", stato: str = "", massimo: int = 10) -> dict:
         runs, more = await run(svc.list_runs, max(1, min(massimo, 50)), stato, progetto)
         return {"generazioni": runs, "ce_ne_sono_altre": more}
+
+    @mcp.tool(
+        name="contenuto_generazione_mdr", title="Contenuto di un MDR generato",
+        description=(
+            "Legge il CONTENUTO di un MDR prodotto dal Generatore MDR (non è nel database: sta nello storage). "
+            "Restituisce il riepilogo (ore uomo totali e per disciplina, righe, prima e ultima data, settimane di picco "
+            "con il dettaglio per disciplina) e le righe dell'MDR: titolo, codice documento Rev.09, disciplina e tipo "
+            "(lettere Rev.09), categoria, WBS, ore uomo, data di prima emissione (prima_emissione). "
+            "Usalo per qualunque domanda su un MDR generato: carichi per disciplina, settimane critiche, documenti di "
+            "una disciplina o di un tipo, documenti in un periodo, ricerca di un documento. "
+            "progetto = codice progetto (usa l'ultima generazione completata) oppure job_id di una generazione precisa. "
+            "Filtri facoltativi: disciplina (lettera, es. K, o parte del nome), tipo (lettera, es. S), testo (parte del "
+            "titolo o del codice), dal/al (AAAA-MM-GG sulla data di prima emissione). "
+            "massimo = righe da restituire (default 50, max 200); salta = righe da saltare per le pagine successive. "
+            "Per domande solo di sintesi usa massimo=1: il riepilogo arriva comunque."
+        ),
+        annotations=read_hints,
+    )
+    async def contenuto_generazione_mdr(progetto: str = "", job_id: str = "", disciplina: str = "", tipo: str = "",
+                                        testo: str = "", dal: str = "", al: str = "", massimo: int = 50,
+                                        salta: int = 0) -> dict:
+        return await run(svc.content, (progetto or "")[:40], (job_id or "")[:80], (disciplina or "")[:60],
+                         (tipo or "")[:2], (testo or "")[:120], (dal or "")[:10], (al or "")[:10], massimo, salta)
 
     @mcp.tool(name="mdr_elenco", title="Elenco generazioni", description="Usato solo dal pannello.",
               annotations=read_hints, meta=app_only)
