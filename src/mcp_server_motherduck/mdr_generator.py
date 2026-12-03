@@ -538,30 +538,6 @@ def _weekly_peaks(digest: Dict, names: Dict[str, str], top: int = 5) -> Tuple[Li
     return peaks, n
 
 
-def _discipline_peaks(digest: Dict, names: Dict[str, str], top: int = 3) -> List[Dict]:
-    """Per ogni disciplina le sue settimane più cariche (ore della sola disciplina), in ordine di picco."""
-    wk = digest.get("weekly") or {}
-    start = _parse_iso(wk.get("start"))
-    if not start:
-        return []
-    out = []
-    for s in wk.get("series") or []:
-        hours = [h for h in s.get("hours") or []]
-        if not hours or not any(hours):
-            continue
-        best = sorted((i for i, h in enumerate(hours) if h), key=lambda i: -hours[i])[:top]
-        active = sum(1 for h in hours if h)
-        out.append({
-            "disciplina": s.get("code"), "nome": names.get(str(s.get("code")), ""),
-            "settimane_con_ore": active,
-            "media_ore_settimane_con_ore": round(sum(hours) / active) if active else 0,
-            "settimane_piu_cariche": [{"settimana_dal": (start + dt.timedelta(days=7 * i)).date().isoformat(),
-                                       "ore_uomo": hours[i]} for i in best],
-        })
-    out.sort(key=lambda d: -d["settimane_piu_cariche"][0]["ore_uomo"])
-    return out
-
-
 def _public_summary(summary: Any) -> Optional[Dict]:
     """Del riepilogo del motore si mostrano solo alcuni dati, in italiano (niente costi)."""
     if not isinstance(summary, dict):
@@ -1009,9 +985,6 @@ class GeneratorService:
                 "per_disciplina": [{"disciplina": d.get("code"), "nome": d.get("name"), "righe": d.get("rows"),
                                     "ore_uomo": d.get("hours")} for d in digest.get("disciplines") or [] if isinstance(d, dict)],
                 "settimane_di_picco": peaks,
-                "picchi_per_disciplina": _discipline_peaks(digest, names),
-                "nota_settimane": "Le ore di un documento sono contate nella settimana della sua data di prima "
-                                  "emissione; ogni settimana va da settimana_dal ai 6 giorni successivi.",
             },
             "filtro": {k: v for k, v in {"disciplina": disciplina, "tipo": tipo, "testo": testo, "dal": dal, "al": al}.items() if v},
             "righe_filtrate": len(chosen),
@@ -1189,7 +1162,7 @@ def register_mdr_generator(mcp: FastMCP, backend=None) -> None:
         description=(
             "Legge il CONTENUTO di un MDR prodotto dal Generatore MDR (non è nel database: sta nello storage). "
             "Restituisce il riepilogo (ore uomo totali e per disciplina, righe, prima e ultima data, settimane di picco "
-            "con il dettaglio per disciplina, e per OGNI disciplina le sue 3 settimane più cariche) e le righe dell'MDR: titolo, codice documento Rev.09, disciplina e tipo "
+            "con il dettaglio per disciplina) e le righe dell'MDR: titolo, codice documento Rev.09, disciplina e tipo "
             "(lettere Rev.09), categoria, WBS, ore uomo, data di prima emissione (prima_emissione). "
             "Usalo per qualunque domanda su un MDR generato: carichi per disciplina, settimane critiche, documenti di "
             "una disciplina o di un tipo, documenti in un periodo, ricerca di un documento. "

@@ -694,8 +694,8 @@ Use it to answer "what is running" or "did the generation for project X finish".
 
 contenuto_generazione_mdr
 Reads the CONTENT of a generated MDR. Parameters: progetto (project code: uses the latest completed generation) or job_id (a specific generation), optional filters disciplina (Rev.09 letter such as K, or part of the name), tipo (Rev.09 type letter such as S), testo (part of the title or code), dal / al (YYYY-MM-DD on the first issue date), massimo (rows, default 50, max 200), salta (rows to skip, for the next page).
-It always returns riepilogo: total man-hours, rows and man-hours per discipline, first and last date, number of weeks, the 5 peak weeks overall with the breakdown by discipline, and picchi_per_disciplina (for EACH discipline its 3 heaviest weeks counting only that discipline's hours, weeks with hours and average). Then righe (title, Rev.09 document code, discipline and type letters, category, WBS, ore_uomo, prima_emissione), righe_filtrate, ore_uomo_filtrate and altre_righe.
-Use it for ANY question about a generated MDR: workload per discipline, critical or peak weeks (overall: settimane_di_picco; for a single discipline: picchi_per_disciplina), which documents of a discipline or type, documents due in a period, find a document, compare disciplines. For summary questions call it with massimo=1. If altre_righe > 0 and the user needs the full list, call again with salta.
+It always returns riepilogo: total man-hours, rows and man-hours per discipline, first and last date, number of weeks, and the 5 peak weeks with the breakdown by discipline. Then righe (title, Rev.09 document code, discipline and type letters, category, WBS, ore_uomo, prima_emissione), righe_filtrate, ore_uomo_filtrate and altre_righe.
+Use it for ANY question about a generated MDR: workload per discipline, critical or peak weeks, which documents of a discipline or type, documents due in a period, find a document, compare disciplines. For summary questions call it with massimo=1. If altre_righe > 0 and the user needs the full list, call again with salta.
 
 Rules:
 
