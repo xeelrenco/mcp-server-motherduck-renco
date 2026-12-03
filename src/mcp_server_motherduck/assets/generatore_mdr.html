@@ -101,7 +101,7 @@
   .kpi .k b { display:block; font-size:18px; line-height:1.15; font-variant-numeric:tabular-nums; }
   .kpi .k span { display:block; font-size:11px; color:var(--muted); line-height:1.25; margin-top:1px; }
   .dg h4 { font-size:11px; margin:10px 0 4px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
-  .dbar { display:grid; grid-template-columns:minmax(80px,140px) 1fr 62px; gap:10px; align-items:center; padding:1px 0; font-size:12px; }
+  .dbar { display:grid; grid-template-columns:minmax(80px,220px) 1fr 62px; gap:10px; align-items:center; padding:1px 0; font-size:12px; }
   .dbar .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .dbar .tr { height:10px; border-radius:99px; background:var(--soft); border:1px solid var(--line); overflow:hidden; } .dbar .tr i { display:block; height:100%; background:var(--accent); border-radius:99px; }
   .dbar .nn { text-align:right; font-variant-numeric:tabular-nums; color:var(--muted); font-size:12px; }
@@ -111,9 +111,9 @@
   .hist .v { font-size:10px; color:var(--muted); font-variant-numeric:tabular-nums; margin-bottom:2px; }
   .hist .m { font-size:10px; color:var(--muted); margin-top:3px; height:22px; text-transform:uppercase; line-height:1.15; text-align:center; } .hist .m u { display:block; text-decoration:none; opacity:.7; }
   /* ore uomo: palette categorica condivisa tra barre e grafico settimanale */
-  :root { --p0:#2f6fb5; --p1:#e08a2c; --p2:#2f9e77; --p3:#b24a9a; --p4:#d1495b; --p5:#7a6bd1; --p6:#3a9fbf; --p7:#9aa0ab; }
-  @media (prefers-color-scheme: dark) { :root { --p0:#5b9bea; --p1:#f0a24d; --p2:#4cc096; --p3:#d377bd; --p4:#ee7585; --p5:#9d90ee; --p6:#5cc0dd; --p7:#7b8393; } }
-  .dbar.hr { grid-template-columns:minmax(80px,170px) 1fr 92px; } .dbar.hr .nm { display:flex; align-items:center; gap:7px; } .dbar.hr .nm:before { content:""; flex:none; width:8px; height:8px; border-radius:2px; background:var(--pc); }
+  :root { --p0:#2f6fb5; --p1:#e08a2c; --p2:#2f9e77; --p3:#b24a9a; --p4:#d1495b; --p5:#7a6bd1; --p6:#3a9fbf; --p7:#a0782e; --p8:#9aa0ab; }
+  @media (prefers-color-scheme: dark) { :root { --p0:#5b9bea; --p1:#f0a24d; --p2:#4cc096; --p3:#d377bd; --p4:#ee7585; --p5:#9d90ee; --p6:#5cc0dd; --p7:#d0a45e; --p8:#7b8393; } }
+  .dbar.hr { grid-template-columns:minmax(110px,290px) 1fr 92px; } .dbar.hr .nm { display:flex; align-items:center; gap:7px; } .dbar.hr .nm:before { content:""; flex:none; width:8px; height:8px; border-radius:2px; background:var(--pc); }
   .dbar.hr .tr i { background:var(--pc); }
   .wkc { margin-top:2px; } .wkc svg { display:block; width:100%; height:auto; overflow:visible; }
   .wkc .gl { stroke:var(--line); stroke-width:1; } .wkc .ax { fill:var(--muted); font-size:10px; font-variant-numeric:tabular-nums; }
@@ -834,9 +834,9 @@ window.__mcpApps={App:OO};})();</script>
   function weekDate(startIso, i) { var p = startIso.split("-"); return new Date(Date.UTC(+p[0], +p[1] - 1, +p[2] + 7 * i)); }
   function hoursChart(g, pal) { // colonne settimanali impilate per disciplina (stesso schema del foglio "Ore settimanali per disciplina" del report qualità)
     var S = g.weekly.series, n = 0; S.forEach(function (s) { if (s.hours.length > n) n = s.hours.length; });
-    var top = S.slice(0, 7), rest = S.slice(7), nameOf = {}; g.disciplines.forEach(function (d) { nameOf[d.code] = d.name || d.code; });
+    var cut = S.length > 8 ? 7 : S.length, top = S.slice(0, cut), rest = S.slice(cut), nameOf = {}; g.disciplines.forEach(function (d) { nameOf[d.code] = d.name || d.code; });
     var layers = top.map(function (s, i) { return { label: nameOf[s.code] || s.code, c: pal[s.code], h: s.hours }; });
-    if (rest.length) { var oh = []; for (var i = 0; i < n; i++) { var v = 0; rest.forEach(function (s) { v += s.hours[i] || 0; }); oh.push(v); } layers.push({ label: "Altre (" + rest.length + ")", c: 7, h: oh }); }
+    if (rest.length) { var oh = []; for (var i = 0; i < n; i++) { var v = 0; rest.forEach(function (s) { v += s.hours[i] || 0; }); oh.push(v); } layers.push({ label: "Altre (" + rest.length + ")", c: 8, h: oh }); }
     var tot = [], mx = 0; for (var i = 0; i < n; i++) { var v = 0; layers.forEach(function (l) { v += l.h[i] || 0; }); tot.push(v); if (v > mx) mx = v; }
     var step = niceStep(mx || 1), top_y = Math.ceil((mx || 1) / step) * step;
     var W = 640, H = 196, L = 44, R = 4, T = 8, B = 26, pw = W - L - R, ph = H - T - B, bw = pw / n, gap = bw > 6 ? 1.5 : (bw > 3 ? 1 : 0.5);
@@ -882,7 +882,7 @@ window.__mcpApps={App:OO};})();</script>
     box.appendChild(kpi);
     var sec = el("div"); box.appendChild(sec);
     sec.appendChild(el("h4", "", "Ore uomo per disciplina"));
-    var ds = g.disciplines.filter(function (d) { return d.hours > 0; }), top = ds.slice(0, 7), rest = ds.slice(7), restN = 0; rest.forEach(function (x) { restN += x.hours; });
+    var ds = g.disciplines.filter(function (d) { return d.hours > 0; }), cut = ds.length > 8 ? 7 : ds.length, top = ds.slice(0, cut), rest = ds.slice(cut), restN = 0; rest.forEach(function (x) { restN += x.hours; });
     var mxh = top.length ? top[0].hours : 1; if (restN > mxh) mxh = restN;
     function bar(label, n, c, tip) {
       var row = el("div", "dbar hr"), nm = el("span", "nm", label), tr = el("span", "tr"), fi = el("i"), nn = el("span", "nn", nf(n) + " h · " + Math.round(100 * n / (g.hours || 1)) + "%");
@@ -890,7 +890,7 @@ window.__mcpApps={App:OO};})();</script>
       row.appendChild(nm); row.appendChild(tr); row.appendChild(nn); sec.appendChild(row);
     }
     top.forEach(function (x) { bar(x.name || x.code, x.hours, pal[x.code], x.name ? x.code + " · " + x.name : x.code); });
-    if (rest.length) bar("Altre (" + rest.length + ")", restN, 7, rest.map(function (x) { return x.name || x.code; }).join(", "));
+    if (rest.length) bar("Altre (" + rest.length + ")", restN, 8, rest.map(function (x) { return x.name || x.code; }).join(", "));
     if (g.weekly) {
       var h4 = el("h4", "", "Ore uomo per settimana"); box.appendChild(h4);
       var ch = hoursChart(g, pal); box.appendChild(ch.node);
