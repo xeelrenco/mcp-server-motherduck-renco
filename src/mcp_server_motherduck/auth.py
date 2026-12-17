@@ -14,7 +14,9 @@ Variabili d'ambiente (tutte facoltative; senza nessuna il server resta aperto, c
 Se sono attivi entrambi i metodi basta uno dei due.
 
 Endpoint OAuth esposti: /authorize e /token (i token sono firmati, senza archivio: sopravvivono ai riavvii).
-Cambiare il segreto invalida tutti i token emessi.
+Il refresh token non scade e il rinnovo restituisce lo stesso: un utente collegato una volta resta collegato,
+senza dover scollegare e ricollegare il connettore. Da solo non basta a entrare: per rinnovare serve anche il
+segreto del client. Cambiare il segreto invalida tutti i token emessi (è il modo per revocare tutti gli accessi).
 """
 
 import base64
@@ -35,7 +37,6 @@ logger = logging.getLogger("mcp_server_motherduck")
 
 CODE_TTL = 120
 ACCESS_TTL = 3600
-REFRESH_TTL = 30 * 24 * 3600
 
 
 def _b64(data: bytes) -> str:
@@ -50,8 +51,12 @@ class Signer:
     def __init__(self, secret: str) -> None:
         self.key = hashlib.sha256(("mdr-mcp|" + secret).encode()).digest()
 
-    def make(self, kind: str, ttl: int, **claims) -> str:
-        payload = _b64(json.dumps({"k": kind, "exp": int(time.time()) + ttl, "n": secrets.token_hex(4), **claims}).encode())
+    def make(self, kind: str, ttl=None, **claims) -> str:
+        """ttl=None: token senza scadenza (usato per il refresh token)."""
+        data = {"k": kind, "n": secrets.token_hex(4), **claims}
+        if ttl is not None:
+            data["exp"] = int(time.time()) + ttl
+        payload = _b64(json.dumps(data).encode())
         sig = _b64(hmac.new(self.key, payload.encode(), hashlib.sha256).digest())
         return f"{payload}.{sig}"
 
@@ -64,12 +69,17 @@ class Signer:
             data = json.loads(_unb64(payload))
         except Exception:  # noqa: BLE001
             return None
-        if data.get("k") != kind or data.get("exp", 0) < time.time():
+        if data.get("k") != kind:
+            return None
+        # Il refresh token non scade: vale anche per quelli emessi prima con 30 giorni di durata,
+        # così chi era rimasto bloccato riparte senza ricollegare il connettore.
+        if kind != "refresh" and data.get("exp", 0) < time.time():
             return None
         return data
 
 
 def _oauth_error(error: str, description: str = "", status: int = 400) -> Response:
+    logger.warning("OAuth rifiutato (%s): %s %s", status, error, description)
     return JSONResponse({"error": error, "error_description": description}, status_code=status)
 
 
@@ -119,10 +129,11 @@ class AccessMiddleware:
                 return False
         return hmac.compare_digest(cid, self.client_id) and hmac.compare_digest(secret, self.client_secret)
 
-    def _tokens(self, with_refresh: bool) -> dict:
+    def _tokens(self, refresh_token: str = "") -> dict:
+        """refresh_token: quello da restituire; "-" = nessuno (client_credentials), "" = nuovo."""
         out = {"access_token": self.signer.make("access", ACCESS_TTL), "token_type": "Bearer", "expires_in": ACCESS_TTL}
-        if with_refresh:
-            out["refresh_token"] = self.signer.make("refresh", REFRESH_TTL)
+        if refresh_token != "-":
+            out["refresh_token"] = refresh_token or self.signer.make("refresh")
         return out
 
     async def _token(self, request: Request) -> Response:
@@ -144,13 +155,14 @@ class AccessMiddleware:
                 got = _b64(hashlib.sha256(verifier.encode()).digest()) if data.get("cm") == "S256" else verifier
                 if not hmac.compare_digest(got, expected):
                     return _oauth_error("invalid_grant", "code_verifier errato")
-            return JSONResponse(self._tokens(True))
+            return JSONResponse(self._tokens())
         if grant == "refresh_token":
-            if not self.signer.read(form.get("refresh_token", ""), "refresh"):
-                return _oauth_error("invalid_grant", "refresh token non valido o scaduto")
-            return JSONResponse(self._tokens(True))
+            refresh = form.get("refresh_token", "")
+            if not self.signer.read(refresh, "refresh"):
+                return _oauth_error("invalid_grant", "refresh token non valido (firmato con un altro segreto?)")
+            return JSONResponse(self._tokens(refresh))  # stesso refresh token: non conta se il client salva quello nuovo
         if grant == "client_credentials":
-            return JSONResponse(self._tokens(False))
+            return JSONResponse(self._tokens("-"))
         return _oauth_error("unsupported_grant_type")
 
     # -- controllo di ogni richiesta -----------------------------------------------
