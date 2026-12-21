@@ -332,8 +332,9 @@ def _parse_iso(value: Any) -> Optional[dt.datetime]:
     return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
 
 
-# Passi del motore che non si mostrano (anche nelle generazioni già fatte): il 11 "Confronto con storico" non serve a leggere l'MDR.
-HIDDEN_STEPS = {11}
+# Passi del motore che non si mostrano (anche nelle generazioni già fatte): servono solo al report qualità, che il motore
+# non genera. 9 "Controllo documenti obbligatori" (spento nel motore), 11 "Confronto con storico".
+HIDDEN_STEPS = {9, 11}
 VISIBLE_STEPS = [n for n in range(1, len(STEP_NAMES) + 1) if n not in HIDDEN_STEPS]
 
 
